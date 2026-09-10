@@ -102,7 +102,10 @@ def main(config_path):
     writer = SummaryWriter(log_dir + "/tensorboard")
 
     # write logs
-    file_handler = logging.FileHandler(osp.join(log_dir, 'train.log'))
+    # Named distinctly from Train.log below — on a case-insensitive filesystem (default on macOS),
+    # 'train.log' and 'Train.log' resolve to the same file, which was silently interleaving this
+    # verbose per-step log with the clean stats log the UI parses for the training graph.
+    file_handler = logging.FileHandler(osp.join(log_dir, 'train_debug.log'))
     file_handler.setLevel(logging.DEBUG)
     file_handler.setFormatter(logging.Formatter('%(levelname)s:%(asctime)s: %(message)s'))
     logger.addHandler(file_handler)
@@ -110,7 +113,7 @@ def main(config_path):
     # clean human-readable stats log — one line per log interval + one validation line per epoch
     _stats_log_path = osp.join(log_dir, 'Train.log')
     _stats_log = open(_stats_log_path, 'a')
-    _train_log_path = osp.join(log_dir, 'train.log')
+    _train_log_path = osp.join(log_dir, 'train_debug.log')
 
     
     batch_size = config.get('batch_size', 10)
@@ -272,11 +275,11 @@ def main(config_path):
     if load_pretrained:
         model, optimizer, start_epoch, iters = load_checkpoint(model,  optimizer, config['pretrained_model'],
                                     load_only_params=config.get('load_only_params', True))
-        # Adjust epoch targets so config values are relative offsets from the resume point,
-        # matching the same convention used for first_stage_path loads above.
-        diff_epoch += start_epoch
-        joint_epoch += start_epoch
-        epochs += start_epoch
+        # diff_epoch/joint_epoch/epochs are absolute epoch numbers from the voice's true
+        # start, not the resume point — do NOT offset them by start_epoch here. They used
+        # to be bumped on every resume, which pushed the diffusion/joint training phases
+        # further out each time (and inflated the total epoch target) instead of picking
+        # back up where the voice's original schedule already was.
         # Sanitize optimizer momentum buffers — a previous NaN-corrupted run poisons
         # exp_avg / exp_avg_sq which then propagates NaN into every subsequent step.
         for _opt in optimizer.optimizers.values():
@@ -316,6 +319,9 @@ def main(config_path):
 
     for epoch in range(start_epoch, epochs):
         running_loss = 0
+        epoch_sty = 0
+        epoch_diff = 0
+        epoch_steps = 0
         start_time = time.time()
 
         _ = [model[key].eval() for key in model]
@@ -614,6 +620,11 @@ def main(config_path):
                         optimizer.step('wd')
 
             iters = iters + 1
+            sty_val = loss_sty.item() if hasattr(loss_sty, 'item') else float(loss_sty)
+            diff_val = loss_diff.item() if hasattr(loss_diff, 'item') else float(loss_diff)
+            epoch_sty += sty_val
+            epoch_diff += diff_val
+            epoch_steps += 1
 
             if (i+1)%log_interval == 0:
                 _stat_line = ('Epoch [%d/%d], Step [%d/%d], Loss: %.5f, Disc Loss: %.5f, Dur Loss: %.5f, CE Loss: %.5f, Norm Loss: %.5f, F0 Loss: %.5f, LM Loss: %.5f, Gen Loss: %.5f, Sty Loss: %.5f, Diff Loss: %.5f, DiscLM Loss: %.5f, GenLM Loss: %.5f, SLoss: %.5f, S2S Loss: %.5f, Mono Loss: %.5f'
@@ -752,13 +763,20 @@ def main(config_path):
 
         print('Epochs:', epoch + 1, flush=True)
         if iters_test > 0:
-            _val_line = 'Validation loss: %.3f, Dur loss: %.3f, F0 loss: %.3f' % (loss_test / iters_test, loss_align / iters_test, loss_f / iters_test)
+            _v_loss = loss_test / iters_test
+            _d_loss = loss_align / iters_test
+            _f_loss = loss_f / iters_test
+            _val_line = 'Validation loss: %.3f, Dur loss: %.3f, F0 loss: %.3f' % (_v_loss, _d_loss, _f_loss)
             logger.info(_val_line + '\n\n\n')
             _stats_log.write(_val_line + '\n')
+            import json as _json
+            _avg_sty = round(float(epoch_sty) / epoch_steps, 4) if epoch_steps > 0 else 0
+            _avg_diff = round(float(epoch_diff) / epoch_steps, 4) if epoch_steps > 0 else 0
+            _stats_log.write('LOSS_JSON: ' + _json.dumps({'epoch': epoch + 1, 'val': round(float(_v_loss), 4), 'f0': round(float(_f_loss), 4), 'sty': _avg_sty, 'diff': _avg_diff}) + '\n')
             _stats_log.flush()
-            writer.add_scalar('eval/mel_loss', loss_test / iters_test, epoch + 1)
-            writer.add_scalar('eval/dur_loss', loss_test / iters_test, epoch + 1)
-            writer.add_scalar('eval/F0_loss', loss_f / iters_test, epoch + 1)
+            writer.add_scalar('eval/mel_loss', _v_loss, epoch + 1)
+            writer.add_scalar('eval/dur_loss', _v_loss, epoch + 1)
+            writer.add_scalar('eval/F0_loss', _f_loss, epoch + 1)
         print('\n\n\n')
 
         _stop_requested = osp.exists(osp.join(log_dir, '.stop_training'))
@@ -770,12 +788,30 @@ def main(config_path):
             state = {
                 'net':  {key: model[key].state_dict() for key in model},
                 'optimizer': optimizer.state_dict(),
+                'scheduler': optimizer.scheduler_state_dict(),
                 'iters': iters,
                 'val_loss': val_loss,
                 'epoch': epoch,
             }
-            save_path = osp.join(log_dir, 'epoch_2nd_%05d.pth' % epoch)
+            checkpoints_dir = osp.join(log_dir, 'Checkpoints')
+            os.makedirs(checkpoints_dir, exist_ok=True)
+            save_path = osp.join(checkpoints_dir, 'epoch_2nd_%05d.pth' % epoch)
             torch.save(state, save_path)
+
+            # Keep the voice directory in a loadable state after every checkpoint so
+            # serve.py can start against it at any point during or after training.
+            _model_pth = osp.join(log_dir, 'model.pth')
+            shutil.copy2(save_path, _model_pth)
+
+            _config_dst = osp.join(log_dir, 'config.yml')
+            if not osp.exists(_config_dst):
+                shutil.copy2(config_path, _config_dst)
+
+            _ref_dst = osp.join(log_dir, 'reference.wav')
+            if not osp.exists(_ref_dst):
+                _wavs = sorted(f for f in os.listdir(root_path) if f.endswith('.wav'))
+                if _wavs:
+                    shutil.copy2(osp.join(root_path, _wavs[0]), _ref_dst)
 
             # if estimate sigma, save the estimated simga
             if model_params.diffusion.dist.estimate_sigma_data:
@@ -787,10 +823,16 @@ def main(config_path):
             if _stop_requested:
                 try: os.remove(osp.join(log_dir, '.stop_training'))
                 except: pass
+                import datetime as _dt2
+                _pause_banner = '── Paused   %s · epoch %d saved ──\n' % (_dt2.datetime.now().strftime('%Y-%m-%d %H:%M'), epoch + 1)
+                _stats_log.write(_pause_banner); _stats_log.flush()
                 logger.info("Pause requested — checkpoint saved at epoch %d, exiting cleanly." % (epoch + 1))
                 print('Paused:', epoch + 1, flush=True)
                 break
 
+    import datetime as _dt3
+    _completed_banner = '── Completed %s · epoch %d ──\n' % (_dt3.datetime.now().strftime('%Y-%m-%d %H:%M'), epochs)
+    _stats_log.write(_completed_banner); _stats_log.flush()
     _stats_log.close()
 
 

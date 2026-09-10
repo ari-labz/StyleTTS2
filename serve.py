@@ -483,9 +483,22 @@ def train():
     _train_state['config_path'] = config_path
     _train_state['progress'] = {'step': 'Starting', 'percent': 0, 'detail': 'Launching training process'}
 
-    # Delete existing Train.log so we start fresh
-    if _train_state['log_file'] and os.path.exists(_train_state['log_file']):
-        os.remove(_train_state['log_file'])
+    # Append a banner to Train.log — never delete it; it is a permanent history.
+    # On retrain=True we still keep history (the banner distinguishes fresh runs).
+    import datetime as _dt
+    import glob as _glob2
+    _log_path = _train_state['log_file']
+    def _find_checkpoints():
+        found = sorted(_glob2.glob(os.path.join(voice_dir, 'Checkpoints', 'epoch_2nd_*.pth')))
+        return found if found else sorted(_glob2.glob(os.path.join(voice_dir, 'epoch_2nd_*.pth')))
+    _is_resume = bool(_find_checkpoints()) and not data.get('retrain', False)
+    _banner_verb = 'Resumed' if _is_resume else 'Started'
+    _ckpts = _find_checkpoints()
+    _ckpt_note = f' · from {os.path.basename(_ckpts[-1])}' if _is_resume and _ckpts else ''
+    _banner = (f'\n── {_banner_verb}  {_dt.datetime.now().strftime("%Y-%m-%d %H:%M")}'
+               f' · {data.get("model_name", "?")} · {data.get("epochs", "?")} epochs{_ckpt_note} ──\n')
+    with open(_log_path, 'a') as _lf:
+        _lf.write(_banner)
 
     # Find the venv python or fall back to system python
     venv_py = os.path.join(repo_root, 'venv', 'bin', 'python3')
