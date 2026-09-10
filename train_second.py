@@ -772,13 +772,16 @@ def main(config_path):
                 best_loss = loss_test / iters_test
             print('Saving..')
             state = {
-                'net':  {key: model[key].state_dict() for key in model}, 
+                'net':  {key: model[key].state_dict() for key in model},
                 'optimizer': optimizer.state_dict(),
+                'scheduler': optimizer.scheduler_state_dict(),
                 'iters': iters,
                 'val_loss': loss_test / iters_test,
                 'epoch': epoch,
             }
-            save_path = osp.join(log_dir, 'epoch_2nd_%05d.pth' % epoch)
+            checkpoints_dir = osp.join(log_dir, 'Checkpoints')
+            os.makedirs(checkpoints_dir, exist_ok=True)
+            save_path = osp.join(checkpoints_dir, 'epoch_2nd_%05d.pth' % epoch)
             torch.save(state, save_path)
             
             # if estimate sigma, save the estimated simga

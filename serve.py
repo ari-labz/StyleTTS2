@@ -404,7 +404,10 @@ def _build_training_config(data):
     # 2. model.pth in voice dir (finished model, no optimizer state) → load_only_params=True
     # 3. Base pretrained model from template → load_only_params=True
     import glob as _glob
-    checkpoints = sorted(_glob.glob(os.path.join(voice_dir, 'epoch_2nd_*.pth')))
+    checkpoints = sorted(_glob.glob(os.path.join(voice_dir, 'Checkpoints', 'epoch_2nd_*.pth')))
+    if not checkpoints:
+        # Legacy layout: older voices saved checkpoints loose in the voice dir.
+        checkpoints = sorted(_glob.glob(os.path.join(voice_dir, 'epoch_2nd_*.pth')))
     if checkpoints and not do_retrain:
         cfg['pretrained_model'] = checkpoints[-1]
         cfg['load_only_params'] = False

@@ -706,6 +706,8 @@ def load_checkpoint(model, optimizer, path, load_only_params=True, ignore_module
         epoch = state["epoch"]
         iters = state["iters"]
         optimizer.load_state_dict(state["optimizer"])
+        if "scheduler" in state:
+            optimizer.load_scheduler_state_dict(state["scheduler"])
     else:
         epoch = 0
         iters = 0

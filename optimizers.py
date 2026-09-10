@@ -27,6 +27,18 @@ class MultiOptimizer:
             except:
                 print("Unloaded %s" % key)
 
+    def scheduler_state_dict(self):
+        return [(key, self.schedulers[key].state_dict()) for key in self.keys]
+
+    def load_scheduler_state_dict(self, state_dict):
+        # Restores each OneCycleLR's position in its ramp so a resumed run continues
+        # the same LR curve instead of restarting a fresh warmup/cooldown cycle.
+        for key, val in state_dict:
+            try:
+                self.schedulers[key].load_state_dict(val)
+            except:
+                print("Unloaded scheduler %s" % key)
+
     def step(self, key=None, scaler=None):
         keys = [key] if key is not None else self.keys
         _ = [self._step(key, scaler) for key in keys]
