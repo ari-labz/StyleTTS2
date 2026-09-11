@@ -546,11 +546,17 @@ def train():
 def train_status():
     _poll_train_log()
     log_lines = list(_train_state['log'])
-    # Only return the last 20 lines to keep responses small
+    # Return only lines the caller hasn't seen yet (?since=<count already received>), not a fixed
+    # last-N window — a trailing window can silently drop a rare line (like LOSS_JSON, one per
+    # epoch) if more than N lines arrive between two polls, since it never appears in any single
+    # response. Omitting ?since keeps the old last-20 behaviour for any other caller.
+    since = request.args.get('since', type=int)
+    log_slice = log_lines[since:] if since is not None else log_lines[-20:]
     return jsonify({
         'status': _train_state['status'],
         'progress': _train_state['progress'],
-        'log': log_lines[-20:],
+        'log': log_slice,
+        'log_total': len(log_lines),
         'exit_code': _train_state['exit_code'],
     })
 
