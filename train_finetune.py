@@ -317,6 +317,7 @@ def main(config_path):
                                 sig=slmadv_params.sig
                                )
 
+    _stopped_early = False
     for epoch in range(start_epoch, epochs):
         running_loss = 0
         epoch_sty = 0
@@ -629,7 +630,9 @@ def main(config_path):
             if (i+1)%log_interval == 0:
                 _stat_line = ('Epoch [%d/%d], Step [%d/%d], Loss: %.5f, Disc Loss: %.5f, Dur Loss: %.5f, CE Loss: %.5f, Norm Loss: %.5f, F0 Loss: %.5f, LM Loss: %.5f, Gen Loss: %.5f, Sty Loss: %.5f, Diff Loss: %.5f, DiscLM Loss: %.5f, GenLM Loss: %.5f, SLoss: %.5f, S2S Loss: %.5f, Mono Loss: %.5f'
                     %(epoch+1, epochs, i+1, len(train_list)//batch_size, running_loss / log_interval, d_loss, loss_dur, loss_ce, loss_norm_rec, loss_F0_rec, loss_lm, loss_gen_all, loss_sty, loss_diff, d_loss_slm, loss_gen_lm, s_loss, loss_s2s, loss_mono))
-                logger.info(_stat_line)
+                # Written to _stats_log (Train.log) only, not also through logger.info: that also
+                # reaches serve.py's raw-stdout capture, which independently feeds the same in-memory
+                # log the UI polls — logging this line twice duplicated every step line the UI saw.
                 _stats_log.write(_stat_line + '\n')
                 _stats_log.flush()
                 
@@ -767,7 +770,6 @@ def main(config_path):
             _d_loss = loss_align / iters_test
             _f_loss = loss_f / iters_test
             _val_line = 'Validation loss: %.3f, Dur loss: %.3f, F0 loss: %.3f' % (_v_loss, _d_loss, _f_loss)
-            logger.info(_val_line + '\n\n\n')
             _stats_log.write(_val_line + '\n')
             import json as _json
             _avg_sty = round(float(epoch_sty) / epoch_steps, 4) if epoch_steps > 0 else 0
@@ -828,11 +830,16 @@ def main(config_path):
                 _stats_log.write(_pause_banner); _stats_log.flush()
                 logger.info("Pause requested — checkpoint saved at epoch %d, exiting cleanly." % (epoch + 1))
                 print('Paused:', epoch + 1, flush=True)
+                _stopped_early = True
                 break
 
-    import datetime as _dt3
-    _completed_banner = '── Completed %s · epoch %d ──\n' % (_dt3.datetime.now().strftime('%Y-%m-%d %H:%M'), epochs)
-    _stats_log.write(_completed_banner); _stats_log.flush()
+    # The pause banner above already records where a paused run actually stopped — writing this
+    # unconditionally (as it used to) made every pause look like a full completion of the
+    # configured target epoch count, regardless of what epoch training actually reached.
+    if not _stopped_early:
+        import datetime as _dt3
+        _completed_banner = '── Completed %s · epoch %d ──\n' % (_dt3.datetime.now().strftime('%Y-%m-%d %H:%M'), epoch + 1)
+        _stats_log.write(_completed_banner); _stats_log.flush()
     _stats_log.close()
 
 
