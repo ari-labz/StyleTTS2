@@ -1,23 +1,34 @@
-> # ⚠️ This is a fork
->
-> This repository is a fork of **[yl4579/StyleTTS2](https://github.com/yl4579/StyleTTS2)** — all credit for StyleTTS 2 belongs to the original authors (see below). The original project's documentation lives in the upstream README: **[github.com/yl4579/StyleTTS2#readme](https://github.com/yl4579/StyleTTS2#readme)**.
->
-> ### Why this fork exists
->
-> I use StyleTTS 2 as the voice-synthesis engine in a personal assistant project. Running it on Apple Silicon rather than CUDA required source-level changes that can't be layered on top of the upstream repo without editing its files, so I maintain them here as a fork (consumed as a git submodule) instead of patching upstream at runtime. **Training runs on CPU** (Apple's MPS backend drove training to NaN), while **inference runs on MPS**.
->
-> **What differs from upstream:**
-> - **Device portability** — replaced hardcoded `.to('cuda')` and `y.get_device()` calls with device-agnostic equivalents so the model runs on CPU/MPS, not just CUDA.
-> - **CPU fine-tuning** — single-device passthrough in place of `DataParallel`, `num_workers=0`, `weights_only=False` (PyTorch 2.6), configurable `device`, CPU thread setup, and a friendly error when the dataset is too small to form a batch. Also a `.stop_training` pause/checkpoint mechanism.
-> - **MPS-safe inference STFT** — `Modules/istftnet.py` routes `torch.stft`/`istft` through CPU (Apple's MPS backend produces NaNs there), moving only magnitudes back to the device; autograd is preserved. This is the inference decoder path.
-> - **Robustness** — guard empty reference batches and cast waves to `float32` in the SLM adversarial loss.
-> - **`serve.py`** — a Flask inference server (model load + hot-swap, style-vector precompute, NaN-weight validation, `speed`/`pause_scale` synthesis controls).
-> - **`phonemize.py`** — shared text→IPA phonemizer used by both `serve.py` and any training-list builder so training and inference share one token alphabet. Optional per-deployment substitutions/IPA overrides load from `PhonemeSubstitutions.json` (see `PhonemeSubstitutions.example.json`); a path can also be passed via `serve.py --phoneme_subs` or `phonemize.configure()`.
-> - **`dataset_process.py`** — a small dataset-prep helper.
->
-> These changes are intended to be upstream-friendly; the device-portability fixes in particular may be useful to anyone running StyleTTS 2 off CUDA.
->
-> ---
+> **Fork of [yl4579/StyleTTS2](https://github.com/yl4579/StyleTTS2).** All credit for StyleTTS 2 belongs to the original authors. The upstream documentation is kept below.
+
+# StyleTTS2 voice module for ARI
+
+This is a **voice module** for [ARI](https://github.com/ari-labz/A.R.I). A voice module is a small, self-contained HTTP server that ARI starts, talks to over the shared voice module contract (`/info`, `/health`, `/synthesise`, plus the training endpoints), and stops when ARI exits. ARI has no engine-specific code, so any engine that speaks the contract can be dropped in.
+
+StyleTTS2 is ARI's **trainable, high-quality** voice: you fine-tune it on clips of the voice you want, and it speaks that voice directly with natural prosody. Training, pausing, resuming and switching checkpoints all happen from ARI's Voice Synthesis tab.
+
+### How it works
+
+- `setup.py install` builds the module's own Python environment and fetches everything it needs, so nothing is installed by hand.
+- `serve.py` loads a voice, phonemises the text with espeak-ng, and synthesises it. Style is carried across sentences so a long reply sounds like one continuous delivery. `speed` and `pause_scale` are exposed as sliders in ARI.
+- `/train` runs `train_finetune.py` as a subprocess. Pause stops at the next checkpoint, and resume continues from it with the learning-rate schedule intact.
+
+Training runs on **CPU** (Apple's MPS backend drove training to NaN) and inference runs on **MPS** on Apple Silicon, or CUDA/CPU elsewhere.
+
+### What differs from upstream
+
+- **Device portability** — replaced hardcoded `.to('cuda')` and `y.get_device()` calls with device-agnostic equivalents so the model runs on CPU/MPS, not just CUDA.
+- **CPU fine-tuning** — single-device passthrough in place of `DataParallel`, `num_workers=0`, `weights_only=False` (PyTorch 2.6), configurable `device`, CPU thread setup, and a clear error when the dataset is too small to form a batch.
+- **Pause and resume** — a `.stop_training` flag stops at the next checkpoint; checkpoints go in a `Checkpoints` subfolder and the LR schedule stays continuous across a resume.
+- **MPS-safe inference STFT** — `Modules/istftnet.py` routes `torch.stft`/`istft` through CPU (MPS produces NaNs there), moving only magnitudes back to the device.
+- **Robustness** — guards empty reference batches and casts waves to `float32` in the SLM adversarial loss.
+- **`serve.py`** — the voice module server: model load and hot-swap, style-vector precompute, NaN-weight validation, `speed`/`pause_scale` controls, and the training endpoints.
+- **`phonemize.py`** — one espeak-ng phonemiser shared by inference and training-list building, so both use the same token alphabet. Optional substitutions/IPA overrides load from `PhonemeSubstitutions.json` (see `PhonemeSubstitutions.example.json`) or `serve.py --phoneme_subs`.
+- **`setup.py`** — self-contained installer used by ARI.
+- **`dataset_process.py`** — a small dataset-prep helper.
+
+The device-portability fixes are upstream-friendly and may be useful to anyone running StyleTTS 2 off CUDA.
+
+---
 
 # StyleTTS 2: Towards Human-Level Text-to-Speech through Style Diffusion and Adversarial Training with Large Speech Language Models
 
